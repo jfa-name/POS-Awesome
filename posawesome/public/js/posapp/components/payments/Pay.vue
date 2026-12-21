@@ -683,9 +683,7 @@ export default {
       this.set_payment_methods();
     },
     submit() {
-      const customer = this.customer_name;
-      const vm = this;
-      if (!customer) {
+      if (!this.customer_name) {
         frappe.throw(__("Please select a customer"));
         return;
       }
@@ -704,6 +702,24 @@ export default {
         frappe.throw(__("Please select an invoice"));
         return;
       }
+
+      // Cobro nuevo sin ninguna factura seleccionada: puede ser un anticipo
+      // real, pero tambien el descuido mas habitual que deja cobros huerfanos
+      // sin enlazar. Pedimos confirmacion explicita antes de enviarlo.
+      if (this.total_payment_methods > 0 && this.selected_invoices.length == 0) {
+        const vm = this;
+        frappe.confirm(
+          __("No ha seleccionado ninguna factura para este cobro. Se registrara como un anticipo sin aplicar. ¿Seguro que quiere continuar?"),
+          () => vm.send_payment()
+        );
+        return;
+      }
+
+      this.send_payment();
+    },
+    send_payment() {
+      const customer = this.customer_name;
+      const vm = this;
 
       this.payment_methods.forEach((payment) => {
         payment.amount = flt(payment.amount);
