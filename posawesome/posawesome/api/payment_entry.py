@@ -228,10 +228,7 @@ def get_outstanding_invoices(company, currency, customer=None, pos_profile_name=
             "Customer", customer, "customer_name")
         for invoice in outstanding_invoices:
             if invoice.get("currency") == currency:
-                if pos_profile_name and frappe.get_cached_value(
-                    "Sales Invoice", invoice.get("voucher_no"), "pos_profile"
-                ) != pos_profile_name:
-                    continue
+                # Sin filtrar por pos_profile: el cliente puede tener facturas de otro PAD.
                 outstanding_amount = invoice.outstanding_amount
                 if outstanding_amount > 0.5 / (10**precision):
                     invoice_dict = {
@@ -243,8 +240,9 @@ def get_outstanding_invoices(company, currency, customer=None, pos_profile_name=
                         "due_date": invoice.get("due_date"),
                         "posting_date": invoice.get("posting_date"),
                         "currency": invoice.get("currency"),
-                        "pos_profile": pos_profile_name,
-
+                        "pos_profile": frappe.get_cached_value(
+                            "Sales Invoice", invoice.get("voucher_no"), "pos_profile"
+                        ),
                     }
                     invoices_list.append(invoice_dict)
         return invoices_list
@@ -588,8 +586,36 @@ def process_pos_payment(payload):
             #     "POS Payment Reconciliation Debug"
             # )
             
-            reconcile_doc.allocate_entries(args)
-            reconcile_doc.reconcile()
+            # The POS user may lack read permission on the invoices; the payment is already committed.
+            original_ignore_permissions = frappe.flags.ignore_permissions
+            frappe.flags.ignore_permissions = True
+            frappe.db.savepoint("pos_payment_reconcile")
+            try:
+                reconcile_doc.allocate_entries(args)
+                reconcile_doc.reconcile()
+            except Exception as e:
+                import traceback
+                frappe.db.rollback(save_point="pos_payment_reconcile")
+                frappe.log_error(
+                    f"Error reconciling payments for {customer}: {str(e)}\n{traceback.format_exc()}",
+                    "POS Payment Reconciliation Error",
+                )
+                errors.append(
+                    _("Cobro creado pero no asignado a las facturas: {0}").format(str(e))
+                )
+            finally:
+                frappe.flags.ignore_permissions = original_ignore_permissions
+
+            if len(data.selected_invoices) > 0:
+                for new_payment in new_payments_entry:
+                    if not frappe.db.exists(
+                        "Payment Entry Reference", {"parent": new_payment.get("name")}
+                    ):
+                        errors.append(
+                            _(
+                                "El cobro {0} no tiene facturas asignadas. Revisar en Conciliación de Pagos."
+                            ).format(new_payment.get("name"))
+                        )
 
     # then show the results
     msg = ""

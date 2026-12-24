@@ -708,14 +708,40 @@ export default {
       // sin enlazar. Pedimos confirmacion explicita antes de enviarlo.
       if (this.total_payment_methods > 0 && this.selected_invoices.length == 0) {
         const vm = this;
-        frappe.confirm(
-          __("No ha seleccionado ninguna factura para este cobro. Se registrara como un anticipo sin aplicar. ¿Seguro que quiere continuar?"),
-          () => vm.send_payment()
-        );
+        frappe
+          .call({
+            method: "posawesome.posawesome.api.payment_entry.get_outstanding_invoices",
+            args: {
+              customer: this.customer_name,
+              company: this.company,
+              currency: this.pos_profile.currency,
+            },
+          })
+          .then((r) => r.message || [])
+          .catch(() => [])
+          .then((pending) => {
+            frappe.confirm(vm.unallocated_payment_message(pending), () =>
+              vm.send_payment()
+            );
+          });
         return;
       }
 
       this.send_payment();
+    },
+    unallocated_payment_message(pending) {
+      const base = __(
+        "No ha seleccionado ninguna factura para este cobro. Se registrara como un anticipo sin aplicar. ¿Seguro que quiere continuar?"
+      );
+      if (!pending.length) return base;
+      const total = pending.reduce((sum, inv) => sum + flt(inv.outstanding_amount), 0);
+      const lines = pending
+        .map((inv) => `${inv.name} (${inv.pos_profile || ""}): ${this.formtCurrency(inv.outstanding_amount)}`)
+        .join("<br>");
+      return (
+        `<b>${__("Este cliente tiene facturas pendientes por")} ${this.formtCurrency(total)}:</b><br>${lines}` +
+        `<br><br>${base}`
+      );
     },
     send_payment() {
       const customer = this.customer_name;
@@ -750,7 +776,19 @@ export default {
         freeze_message: __("Processing Payment"),
         callback: function (r) {
           if (r.message) {
-            frappe.utils.play_sound("submit");
+            const errors = r.message.errors || [];
+            if (errors.length) {
+              frappe.msgprint({
+                title: __("Cobro creado sin asignar"),
+                indicator: "orange",
+                message:
+                  __(
+                    "El pago se ha registrado pero no se ha asignado a las facturas. No vuelva a cobrar al cliente; revise la conciliación de pagos."
+                  ) + "<br><br>" + errors.map((e) => frappe.utils.escape_html(e)).join("<br>"),
+              });
+            } else {
+              frappe.utils.play_sound("submit");
+            }
             vm.clear_all(false);
             vm.customer_name = customer;
             vm.get_outstanding_invoices();
